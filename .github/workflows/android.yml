@@ -1,0 +1,86 @@
+name: Android CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main", "master" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Extract ZIP and locate Gradle project
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRACT_ROOT="$RUNNER_TEMP/extracted"
+          mkdir -p "$EXTRACT_ROOT"
+
+          # 1. Ekstrak semua file .zip yang ada di repo
+          n=0
+          while IFS= read -r -d '' zipfile; do
+            n=$((n + 1))
+            echo "Mengekstrak: $zipfile"
+            mkdir -p "$EXTRACT_ROOT/$n"
+            unzip -q -o "$zipfile" -d "$EXTRACT_ROOT/$n" || echo "::warning::Gagal mengekstrak $zipfile"
+          done < <(find "$GITHUB_WORKSPACE" -type f -iname '*.zip' -not -path '*/.git/*' -print0)
+          echo "Jumlah ZIP diekstrak: $n"
+
+          # 2. Cari settings.gradle(.kts) di repo dan hasil ekstrak (ambil yang paling dangkal)
+          SETTINGS="$(find "$GITHUB_WORKSPACE" "$EXTRACT_ROOT" -type f \
+            \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) \
+            -not -path '*/.git/*' -not -path '*/__MACOSX/*' \
+            | awk -F/ '{ print NF "\t" $0 }' | sort -n | sed -n '1p' | cut -f2-)"
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::settings.gradle(.kts) tidak ditemukan di repo maupun di dalam ZIP."
+            echo "Isi repo:"
+            find "$GITHUB_WORKSPACE" -not -path '*/.git/*' | sed -n '1,100p'
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS")"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project Gradle ditemukan di: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "Memakai Gradle wrapper milik project"
+            chmod +x gradlew
+            ./gradlew assembleDebug --stacktrace
+          else
+            echo "Memakai Gradle 8.9 dari runner"
+            gradle assembleDebug --stacktrace
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YourBotChat-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+          
